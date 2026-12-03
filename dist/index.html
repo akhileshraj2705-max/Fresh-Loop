@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="FreshLoop grocery inventory and waste decision support">
+<title>FreshLoop — Store operations</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="engine.js"></script><script defer src="app.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<aside>
+  <div class="brand"><span class="mark" aria-hidden="true">◒</span>FreshLoop</div>
+  <nav aria-label="Workspace">
+    <button data-view="overview"><span>◫</span> Overview</button>
+    <button data-view="inventory"><span>▤</span> Inventory</button>
+    <button data-view="decisions"><span>◇</span> Decisions <b id="nav-count"></b></button>
+    <button data-view="agents"><span>◎</span> Agent workspace</button>
+    <button data-view="history"><span>↺</span> Activity log</button>
+    <button data-view="guide"><span>ⓘ</span> Demo guide</button>
+  </nav>
+  <div class="aside-bottom"><span class="dot"></span> Local demo workspace</div>
+</aside>
+<div class="layout">
+<header><strong id="page-title">Overview</strong><div class="row"><span id="as-of"></span><button class="primary" data-action="stock">＋ Add stock</button></div></header>
+<main id="main" tabindex="-1"></main>
+</div>
+<dialog id="modal"><form id="form"><div class="between"><h2 id="modal-title"></h2><button type="button" data-action="close" aria-label="Close">×</button></div><div id="fields"></div><p id="error" role="alert"></p><div class="row"><button type="button" data-action="close">Cancel</button><button class="primary" id="submit">Save</button></div></form></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
