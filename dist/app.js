@@ -83,19 +83,38 @@ function overviewProposal(option) {
 function overview() {
   const total = stockTotal(plan.rows);
   const risk = riskTotal(plan.rows);
-  const metrics = [['Units on hand', total, '', 'Across both stores'], ['At expiry risk', risk, 'warm', 'Known forecast · unexpired stock'], ['Pending decisions', plan.proposals.length, 'mint', 'Manager review queue'], ['Units on order', state.orders.filter(o => !o.received).reduce((sum,o) => sum+o.qty,0), 'sky', 'Awaiting receipt']];
   const stores = storeOptions.map(([id, name]) => {
     const rows = plan.rows.filter(row => row.store === id);
     return { name, stock: stockTotal(rows), risk: riskTotal(rows), expired: expiredTotal(rows) };
   });
+  const riskLines = [];
+  const incomingLines = [];
+  let onOrder = 0;
+  for (const [id, name] of storeOptions) {
+    const atRisk = plan.rows.filter(row => row.store === id && riskTotal([row]) > 0);
+    if (atRisk.length) riskLines.push(name + ' · ' + atRisk.map(row => riskTotal([row]) + ' ' + row.product.name).join(' + '));
+    const incoming = plan.rows.filter(row => row.store === id).reduce((sum, row) => sum + row.incoming, 0);
+    if (incoming) incomingLines.push(name + ' ' + incoming);
+    onOrder += incoming;
+  }
+  if (plan.rows.some(row => row.batches.some(b => b.qty > 0 && b.risk === null))) riskLines.push('Some batches need sales data');
+  const waiting = plan.proposals.filter(option => option.after).length;
+  const decisionLines = [String(plan.proposals.length - waiting) + ' ready to review'];
+  if (waiting) decisionLines.push(waiting + ' waiting for a transfer decision');
+  const metrics = [
+    ['⌂', 'Stock in both stores', total, 'units', [stores.map(item => item.name + ' ' + item.stock).join(' · ')]],
+    ['◷', 'May go unsold before expiry', risk, 'units', riskLines.length ? riskLines : ['No units currently forecast at risk']],
+    ['☑', 'Decisions to review', plan.proposals.length, 'decisions', decisionLines],
+    ['🚚', 'Ordered, waiting for delivery', onOrder, 'units', incomingLines.length ? [incomingLines.join(' · ')] : ['No supplier deliveries pending']]
+  ];
   const largest = Math.max(1, ...stores.map(item => item.stock));
   const chart = stores.map(item => '<div><div class="between chart-label"><strong>' + item.name + '</strong><span>' + item.stock +
     ' on hand · <span class="warm">' + item.risk + ' at risk</span>' + (item.expired ? ' · ' + item.expired + ' expired' : '') +
     '</span></div><div class="track" aria-hidden="true"><div class="bar" style="width:' + (item.stock / largest * 100) +
     '%"><div class="bar risk" style="width:' + (item.stock ? item.risk / item.stock * 100 : 0) + '%"></div></div></div></div>').join('');
-  return '<section class="hero"><div class="hero-content"><div class="eyebrow">Grocery operations</div><h1>Fresh stock.<br><em>Less waste.</em></h1><p>See what may expire, what to move, and what to order across your stores.</p>' +
-    button('Review decisions →', 'goto', 'decisions', 'primary') + '</div><div class="orbit" aria-hidden="true"><i style="--inset:12px;--delay:0s"></i><i style="--inset:49px;--delay:-2s"></i><i style="--inset:82px;--delay:-4s"></i><div class="orb-core"></div></div><div class="hero-caption">5 agents · 1 orchestrator</div></section>' +
-    '<div class="metrics">' + metrics.map(([label, value, tone, description]) => '<div class="card"><small>' + label + '</small><strong class="metric-value ' + tone + '">' + value + '</strong><small>' + description + '</small></div>').join('') +
+  return '<h1 class="overview-heading">Overview</h1><div class="overview-metrics">' + metrics.map(([icon, label, value, unit, lines]) =>
+    '<article class="card"><h2><span aria-hidden="true">' + icon + '</span> ' + label + '</h2><strong>' + value + ' ' +
+    (value === 1 ? unit.slice(0,-1) : unit) + '</strong>' + lines.map(line => '<p>' + esc(line) + '</p>').join('') + '</article>').join('') +
     '</div><div class="grid"><section class="card"><h2>Stock by store</h2><small>Amber shows units forecast to go unsold.</small><div class="chart">' + chart + '</div><div class="actions">' +
     button('Open inventory', 'goto', 'inventory') + '</div></section><section><div class="section-head"><h2>Priority recommendation</h2></div>' +
     (plan.proposals.length ? overviewProposal(plan.proposals[0]) : '<div class="card"><p>No pending recommendations.</p></div>') + '</section></div>';
