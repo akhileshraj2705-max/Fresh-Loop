@@ -69,18 +69,15 @@ function evidence(option) {
     (option.after ? ' − ' + (option.before - option.qty) + ' proposed transfer units. The original suggestion was ' + option.before + '.' : '.');
 }
 
-function proposal(option, compact = false) {
+function overviewProposal(option) {
   const row = plan.rows.find(item => item.id === F.key(option.store, option.sku));
   const impact = option.type === 'Order'
     ? 'Adds ' + option.qty + ' units to incoming stock on approval.'
     : option.saved + ' units potentially saved · ' + rupees(option.benefit) + ' estimated net benefit';
   return '<article class="card"><div class="between"><small>' + esc(row.product.name) + ' · ' + F.stores[option.store] + '</small>' +
     pill(option.after ? 'Awaiting transfer decision' : 'Pending approval', 'warn') + '</div><h3 style="margin-top:8px">' + titleFor(option) +
-    '</h3><p>' + esc(evidence(option)) + '</p><p class="mint">' + impact + '</p>' +
-    (compact ? '' : '<p><small>' + (option.type === 'Order' ? 'Place today · Receive manually' : 'Act today · Check stock condition before execution') +
-      ' · Forecast confidence ' + row.forecast.confidence + '% (heuristic)</small></p>') +
-    '<div class="row actions">' + (compact ? button('Review decisions', 'goto', 'decisions') :
-      (option.after ? '' : button('Approve', 'approve', option.id, 'primary') + button('Modify', 'modify', option.id)) + button('Reject', 'reject', option.id)) + '</div></article>';
+    '</h3><p>' + esc(evidence(option)) + '</p><p class="mint">' + impact + '</p><div class="row actions">' +
+    button('Review decisions', 'goto', 'decisions') + '</div></article>';
 }
 
 function overview() {
@@ -101,7 +98,7 @@ function overview() {
     '<div class="metrics">' + metrics.map(([label, value, tone, description]) => '<div class="card"><small>' + label + '</small><strong class="metric-value ' + tone + '">' + value + '</strong><small>' + description + '</small></div>').join('') +
     '</div><div class="grid"><section class="card"><h2>Stock by store</h2><small>Amber shows units forecast to go unsold.</small><div class="chart">' + chart + '</div><div class="actions">' +
     button('Open inventory', 'goto', 'inventory') + '</div></section><section><div class="section-head"><h2>Priority recommendation</h2></div>' +
-    (plan.proposals.length ? proposal(plan.proposals[0], true) : '<div class="card"><p>No pending recommendations.</p></div>') + '</section></div>';
+    (plan.proposals.length ? overviewProposal(plan.proposals[0]) : '<div class="card"><p>No pending recommendations.</p></div>') + '</section></div>';
 }
 
 function inventory() {
@@ -120,9 +117,43 @@ function inventory() {
     table(['Product','Store','Units',''], orders.map(o => [esc(product(o.sku).name), F.stores[o.store], o.qty, button('Receive stock', 'receive', o.id)]), 'No orders awaiting receipt.') + '</section>';
 }
 
+function decisionCard(option) {
+  const row = plan.rows.find(item => item.id === F.key(option.store, option.sku));
+  const order = option.type === 'Order';
+  const usable = row.batches.reduce((sum, batch) => sum + (batch.expected || 0), 0);
+  const metrics = order
+    ? [['Daily demand', row.forecast.units], ['Safety buffer', row.product.safety], ['Order units', option.qty]]
+    : [['Units at risk', row.batches.find(batch => batch.id === option.batch).risk], ['Est. units saved', option.saved], ['Est. net benefit', rupees(option.benefit)]];
+  let bars;
+  if (order) {
+    bars = [['Usable + incoming', usable + row.incoming]];
+    if (option.after) bars.push(['With proposed transfer', usable + row.incoming + option.before - option.qty]);
+    bars.push(['Target stock', row.forecast.units + row.product.safety]);
+  } else {
+    bars = [['No action', 0]];
+    const eligible = row.options.filter(item => item.batch === option.batch && !state.dismissed.includes(item.id));
+    for (const type of ['Markdown', 'Transfer']) {
+      const best = eligible.filter(item => item.type === type).sort((a,b) => b.benefit - a.benefit)[0];
+      if (best) bars.push([type === 'Markdown' ? best.discount + '% discount' : 'Transfer to ' + F.stores[best.to], best.benefit]);
+    }
+  }
+  const maximum = Math.max(1, ...bars.map(([,value]) => value));
+  const chart = bars.map(([label,value]) => '<div><div class="between chart-label"><span>' + label + '</span><strong>' +
+    (order ? value + ' units' : rupees(value)) + '</strong></div><div class="track" aria-hidden="true"><div class="bar" style="width:' +
+    (100 * value / maximum) + '%"></div></div></div>').join('');
+  return '<article class="card decision-card"><div class="between"><small>' + esc(row.product.name) + ' · ' + F.stores[row.store] +
+    '</small>' + pill(option.after ? 'Awaiting transfer decision' : 'Pending approval','warn') + '</div><h2>' + titleFor(option) +
+    '</h2><dl>' + metrics.map(([label,value]) => '<div><dt>' + label + '</dt><dd>' + value + '</dd></div>').join('') +
+    '</dl><h3>' + (order ? 'Stock coverage' : 'Estimated net benefit') + '</h3><div class="chart">' + chart +
+    '</div><details><summary>Calculation details</summary><p>' + esc(evidence(option)) + '</p><small>Forecast confidence ' +
+    row.forecast.confidence + '% (heuristic) · ' + (order ? 'Order today' : 'Act today') + '</small></details><div class="row actions">' +
+    (option.after ? '' : button('Approve','approve',option.id,'primary') + button('Modify','modify',option.id)) +
+    button('Reject','reject',option.id) + '</div></article>';
+}
+
 function decisions() {
-  return heading('Decisions', 'Review the reason and expected impact before confirming any action.') +
-    (plan.proposals.length ? '<div class="grid">' + plan.proposals.map(option => proposal(option)).join('') + '</div>' :
+  return heading('Decisions', 'Compare stock quantities and expected savings before you decide.') +
+    (plan.proposals.length ? '<div class="grid">' + plan.proposals.map(decisionCard).join('') + '</div>' :
       '<section class="card"><p>No proposals are waiting. Add stock or record new sales to update recommendations.</p></section>');
 }
 
