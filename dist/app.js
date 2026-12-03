@@ -121,14 +121,18 @@ function decisionCard(option) {
   const row = plan.rows.find(item => item.id === F.key(option.store, option.sku));
   const order = option.type === 'Order';
   const usable = row.batches.reduce((sum, batch) => sum + (batch.expected || 0), 0);
+  const transfer = option.after && plan.proposals.find(item => item.id === option.after);
+  const orderNote = transfer
+    ? 'If ' + F.stores[transfer.store] + ' sends ' + transfer.qty + ' units, order ' + option.qty + '. If it sends none, order ' + option.before + '.'
+    : '';
   const metrics = order
-    ? [['Daily demand', row.forecast.units], ['Safety buffer', row.product.safety], ['Order units', option.qty]]
+    ? [['Expected sales per day', row.forecast.units], ['Extra units to keep', row.product.safety], ['Units to order', option.qty]]
     : [['Units at risk', row.batches.find(batch => batch.id === option.batch).risk], ['Est. units saved', option.saved], ['Est. net benefit', rupees(option.benefit)]];
   let bars;
   if (order) {
-    bars = [['Usable + incoming', usable + row.incoming]];
-    if (option.after) bars.push(['With proposed transfer', usable + row.incoming + option.before - option.qty]);
-    bars.push(['Target stock', row.forecast.units + row.product.safety]);
+    bars = [['Can sell now or already on order', usable + row.incoming]];
+    if (option.after) bars.push(['Total if the transfer arrives', usable + row.incoming + option.before - option.qty]);
+    bars.push(['Total units needed', row.forecast.units + row.product.safety]);
   } else {
     bars = [['No action', 0]];
     const eligible = row.options.filter(item => item.batch === option.batch && !state.dismissed.includes(item.id));
@@ -142,9 +146,9 @@ function decisionCard(option) {
     (order ? value + ' units' : rupees(value)) + '</strong></div><div class="track" aria-hidden="true"><div class="bar" style="width:' +
     (100 * value / maximum) + '%"></div></div></div>').join('');
   return '<article class="card decision-card"><div class="between"><small>' + esc(row.product.name) + ' · ' + F.stores[row.store] +
-    '</small>' + pill(option.after ? 'Awaiting transfer decision' : 'Pending approval','warn') + '</div><h2>' + titleFor(option) +
-    '</h2><dl>' + metrics.map(([label,value]) => '<div><dt>' + label + '</dt><dd>' + value + '</dd></div>').join('') +
-    '</dl><h3>' + (order ? 'Stock coverage' : 'Estimated net benefit') + '</h3><div class="chart">' + chart +
+    '</small>' + pill(option.after ? 'Decide on the transfer first' : 'Ready for your decision','warn') + '</div><h2>' + titleFor(option) +
+    '</h2>' + (orderNote ? '<p>' + orderNote + '</p>' : '') + '<dl>' + metrics.map(([label,value]) => '<div><dt>' + label + '</dt><dd>' + value + '</dd></div>').join('') +
+    '</dl><h3>' + (order ? 'How many units do we need?' : 'Estimated net benefit') + '</h3><div class="chart">' + chart +
     '</div><details><summary>Calculation details</summary><p>' + esc(evidence(option)) + '</p><small>Forecast confidence ' +
     row.forecast.confidence + '% (heuristic) · ' + (order ? 'Order today' : 'Act today') + '</small></details><div class="row actions">' +
     (option.after ? '' : button('Approve','approve',option.id,'primary') + button('Modify','modify',option.id)) +
