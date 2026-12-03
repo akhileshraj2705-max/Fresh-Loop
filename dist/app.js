@@ -127,7 +127,7 @@ function decisionCard(option) {
     : '';
   const metrics = order
     ? [['Expected sales per day', row.forecast.units], ['Extra units to keep', row.product.safety], ['Units to order', option.qty]]
-    : [['Units at risk', row.batches.find(batch => batch.id === option.batch).risk], ['Est. units saved', option.saved], ['Est. net benefit', rupees(option.benefit)]];
+    : [['May go unsold before expiry', row.batches.find(batch => batch.id === option.batch).risk], ['Extra units we could sell', option.saved], ['Money we could recover after costs', rupees(option.benefit)]];
   let bars;
   if (order) {
     bars = [['Can sell now or already on order', usable + row.incoming]];
@@ -148,7 +148,7 @@ function decisionCard(option) {
   return '<article class="card decision-card"><div class="between"><small>' + esc(row.product.name) + ' · ' + F.stores[row.store] +
     '</small>' + pill(option.after ? 'Decide on the transfer first' : 'Ready for your decision','warn') + '</div><h2>' + titleFor(option) +
     '</h2>' + (orderNote ? '<p>' + orderNote + '</p>' : '') + '<dl>' + metrics.map(([label,value]) => '<div><dt>' + label + '</dt><dd>' + value + '</dd></div>').join('') +
-    '</dl><h3>' + (order ? 'How many units do we need?' : 'Estimated net benefit') + '</h3><div class="chart">' + chart +
+    '</dl><h3>' + (order ? 'How many units do we need?' : 'How much could each option recover after costs?') + '</h3><div class="chart">' + chart +
     '</div><details><summary>Calculation details</summary><p>' + esc(evidence(option)) + '</p><small>Forecast confidence ' +
     row.forecast.confidence + '% (heuristic) · ' + (order ? 'Order today' : 'Act today') + '</small></details><div class="row actions">' +
     (option.after ? '' : button('Approve','approve',option.id,'primary') + button('Modify','modify',option.id)) +
