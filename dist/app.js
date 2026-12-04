@@ -8,6 +8,8 @@ const titles = { overview:'Overview', inventory:'Inventory', decisions:'Decision
 let view = 'overview';
 let storeFilter = 'all';
 let riskOnly = false;
+let inventoryQuery = '';
+let selectedSku = '';
 let transferReceipt = null;
 let agentKey = 'vel/milk';
 let saveForm;
@@ -112,8 +114,9 @@ function overview() {
   const waiting = plan.proposals.filter(option => option.after).length;
   const decisionLines = [String(plan.proposals.length - waiting) + ' ready to review'];
   if (waiting) decisionLines.push(waiting + ' waiting for a transfer decision');
+  const stockedProducts = new Set(state.batches.filter(batch => batch.qty > 0).map(batch => batch.sku)).size;
   const metrics = [
-    ['⌂', 'Stock in both stores', total, 'units', [stores.map(item => item.name + ' ' + item.stock).join(' · ')], 'inventory','View inventory'],
+    ['⌂', 'Stock in both stores', total, 'units', ['across ' + stockedProducts + (stockedProducts === 1 ? ' product' : ' products'), stores.map(item => item.name + ' ' + item.stock).join(' · ')], 'inventory','View stock by product'],
     ['◷', 'May go unsold before expiry', risk, 'units', riskLines.length ? riskLines : ['No units currently forecast at risk'], 'risk','View at-risk batches'],
     ['☑', 'Decisions to review', plan.proposals.length, 'decisions', decisionLines, 'decisions','Review decisions'],
     ['🚚', 'Ordered, waiting for delivery', onOrder, 'units', incomingLines.length ? [incomingLines.join(' · ')] : ['No supplier deliveries pending'], 'incoming','View incoming orders']
@@ -132,18 +135,46 @@ function overview() {
     (plan.proposals.length ? overviewProposal(plan.proposals[0]) : '<div class="card"><p>No pending recommendations.</p></div>') + '</section></div>';
 }
 
+function batchTable(batches, empty) {
+  return table(['Product / batch','Store','Units','Expiry','Risk','Price',''], batches.map(b => [
+      '<strong>' + esc(product(b.sku).name) + '</strong><br><small>' + esc(b.lot || b.id) + '</small>', F.stores[b.store], b.qty, dateLabel(b.expiry),
+      pill(b.band + (b.risk === null ? '' : ' · ' + b.risk), ['High','Expired'].includes(b.band) ? 'warn' : 'neutral'),
+      b.markdown == null ? rupees(product(b.sku).price) : rupees(b.markdown) + ' <small>markdown</small>', button('Edit count', 'stock', b.id)
+    ]), empty);
+}
+
+function productResults() {
+  const branches = storeOptions.filter(([id]) => storeFilter === 'all' || storeFilter === id);
+  const matches = state.products.filter(item => item.name.toLowerCase().includes(inventoryQuery.trim().toLowerCase()));
+  const byStore = new Map(plan.rows.map(row => [row.id,row]));
+  let details = '';
+  const summaries = matches.map(item => {
+    const rows = branches.map(([store]) => byStore.get(F.key(store,item.id)));
+    const total = stockTotal(rows);
+    const open = selectedSku === item.id;
+    if (open) {
+      const batches = rows.flatMap(row => row.batches).filter(b => b.qty > 0).sort((a,b) => a.expiry.localeCompare(b.expiry));
+      details = '<section class="batch-detail" id="selected-batches"><div class="between"><h3>' + esc(item.name) +
+        ' · Batch details</h3>' + pill(total + (total === 1 ? ' unit' : ' units')) + '</div>' +
+        batchTable(batches, 'No stock on hand for this product in the selected stores.') + '</section>';
+    }
+    const toggle = '<button type="button" class="product-toggle" data-action="batches" data-id="' + esc(item.id) +
+      '" aria-expanded="' + open + '">' + esc(item.name) + (open ? ' ▴' : ' ▾') + '</button>';
+    return [toggle, ...rows.map(row => stockTotal([row])), '<strong>' + total + '</strong>'];
+  });
+  return table(['Product', ...branches.map(([,name]) => name), 'Total units'], summaries, 'No matching products.') + details;
+}
+
 function inventory() {
   const rows = plan.rows.filter(row => storeFilter === 'all' || row.store === storeFilter);
   const batches = rows.flatMap(row => row.batches.filter(b => b.qty > 0 && (!riskOnly || (b.days >= 0 && b.risk > 0)))).sort((a,b) => a.expiry.localeCompare(b.expiry));
   const orders = state.orders.filter(o => !o.received && (storeFilter === 'all' || o.store === storeFilter));
   return heading('Inventory', 'Enter quantities by batch so each expiry date is tracked separately.',
     button('Add product', 'product') + button('Enter sales', 'sales')) +
-    '<section class="card"><div class="between section-head"><h2>Stock on hand</h2>' + (riskOnly ? '<div class="row">' + pill('At risk · ' + batches.length + ' batches','warn') + button('Show all batches','shortcut','inventory') + '</div>' : '') + '<label>Filter by store<select id="store-filter">' + options([['all','Both stores'], ...storeOptions]) + '</select></label></div>' +
-    table(['Product / batch','Store','Units','Expiry','Risk','Price',''], batches.map(b => [
-      '<strong>' + esc(product(b.sku).name) + '</strong><br><small>' + esc(b.lot || b.id) + '</small>', F.stores[b.store], b.qty, dateLabel(b.expiry),
-      pill(b.band + (b.risk === null ? '' : ' · ' + b.risk), ['High','Expired'].includes(b.band) ? 'warn' : 'neutral'),
-      b.markdown == null ? rupees(product(b.sku).price) : rupees(b.markdown) + ' <small>markdown</small>', button('Edit count', 'stock', b.id)
-    ]), riskOnly ? 'No at-risk batches for this selection.' : 'No batches with stock for this store.') +
+    '<section class="card"><div class="between section-head"><h2>' + (riskOnly ? 'Stock on hand' : 'Stock by product') + '</h2>' + (riskOnly ? '<div class="row">' + pill('At risk · ' + batches.length + ' batches','warn') + button('Show all batches','shortcut','inventory') + '</div>' : '') + '<label>Filter by store<select id="store-filter">' + options([['all','Both stores'], ...storeOptions]) + '</select></label></div>' +
+    (riskOnly ? batchTable(batches, 'No at-risk batches for this selection.') :
+      '<label class="product-search">Search products<input type="search" id="product-search" placeholder="Enter a product name" value="' +
+      esc(inventoryQuery) + '"></label><div id="product-results">' + productResults() + '</div>') +
     '</section><section class="card section" id="incoming-section" tabindex="-1"><div class="between section-head"><h2>Incoming orders</h2>' + button('Record incoming order', 'incoming') + '</div>' +
     table(['Product','Store','Units',''], orders.map(o => [esc(product(o.sku).name), F.stores[o.store], o.qty, button('Receive stock', 'receive', o.id)]), 'No orders awaiting receipt.') + '</section>';
 }
@@ -287,6 +318,8 @@ function log(next, type, entry, actualQty, note = '') {
 
 function go(destination, filtered = false) {
   riskOnly = filtered;
+  inventoryQuery = '';
+  selectedSku = '';
   transferReceipt = null;
   view = destination;
   render();
@@ -343,6 +376,12 @@ function salesForm() {
 }
 
 const handlers = {
+  batches: sku => {
+    selectedSku = selectedSku === sku ? '' : sku;
+    document.querySelector('#product-results').innerHTML = productResults();
+    Array.from(document.querySelectorAll('.product-toggle')).find(el => el.dataset.id === sku)?.focus({preventScroll:true});
+    if (selectedSku) document.querySelector('#selected-batches').scrollIntoView({block:'nearest'});
+  },
   shortcut: target => {
     storeFilter = 'all';
     go(target === 'decisions' ? target : 'inventory',target === 'risk');
@@ -426,6 +465,12 @@ document.addEventListener('click', event => {
   if (!target) return;
   if (target.dataset.view) go(target.dataset.view);
   else if (handlers[target.dataset.action]) handlers[target.dataset.action](target.dataset.id);
+});
+
+document.addEventListener('input', event => {
+  if (event.target.id !== 'product-search') return;
+  inventoryQuery = event.target.value;
+  document.querySelector('#product-results').innerHTML = productResults();
 });
 
 document.addEventListener('change', event => {
