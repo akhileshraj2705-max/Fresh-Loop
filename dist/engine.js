@@ -12,7 +12,7 @@
   const stores = { vel: 'Velachery', ady: 'Adyar' };
   const key = (store, sku) => store + '/' + sku;
   const seed = (day = today()) => ({
-    day, rules: { ...rules }, log: [], orders: [], dismissed: [],
+    day, historyEnd: {}, rules: { ...rules }, log: [], orders: [], dismissed: [],
     products: [
       { id: 'milk', name: 'Milk 500 ml', category: 'Dairy', cost: 24, price: 30, safety: 10 },
       { id: 'bread', name: 'Whole wheat bread', category: 'Bakery', cost: 32, price: 52, safety: 4 },
@@ -30,6 +30,20 @@
     },
     factors: {}
   });
+
+  function dailySales(state, store, sku) {
+    const id = key(store, sku);
+    const history = state.sales[id] || [];
+    const end = state.historyEnd?.[id] || plus(state.day, -1);
+    const days = new Map();
+    history.forEach((qty, i) => days.set(plus(end, i + 1 - history.length), qty));
+    for (const entry of state.log) {
+      if (entry.type === 'Sale' && entry.store === store && entry.sku === sku && entry.saleDay > end && entry.saleDay <= state.day) {
+        days.set(entry.saleDay, (days.get(entry.saleDay) || 0) + entry.actualQty);
+      }
+    }
+    return [...days].filter(([day]) => day <= state.day).sort(([a], [b]) => a.localeCompare(b));
+  }
 
   function demandAgent(history, factor = 1) {
     if (!history?.length) return null;
@@ -94,7 +108,7 @@
   function orchestrate(state) {
     const rows = state.products.flatMap(product => Object.keys(stores).map(store => {
       const id = key(store, product.id);
-      const forecast = demandAgent(state.sales[id], state.factors[id]);
+      const forecast = demandAgent(dailySales(state, store, product.id).filter(([day]) => day < state.day).slice(-7).map(([,qty]) => qty), state.factors[id]);
       const inventory = state.batches.filter(b => b.sku === product.id && b.store === store);
       const batches = freshnessAgent(inventory, forecast, state.day, state.rules);
       const incoming = state.orders.filter(o => o.store === store && o.sku === product.id && !o.received).reduce((sum, o) => sum + o.qty, 0);
@@ -169,7 +183,7 @@
     state.log.unshift({ time: new Date().toISOString(), ...option, decision, actualQty: qty, note });
   }
 
-  const api = { today, plus, stores, seed, key, money, demandAgent, freshnessAgent, replenishmentAgent, markdownAgent, transferAgent, orchestrate, decide };
+  const api = { dailySales, today, plus, stores, seed, key, money, demandAgent, freshnessAgent, replenishmentAgent, markdownAgent, transferAgent, orchestrate, decide };
   if (typeof module !== 'undefined') module.exports = api;
   else root.FreshLoop = api;
 })(globalThis);

@@ -20,6 +20,9 @@ try {
 } catch {
   state = F.seed();
 }
+// Older workspaces contain ordered counts without calendar dates.
+state.historyEnd ||= {};
+for (const id of Object.keys(state.sales)) state.historyEnd[id] ||= F.plus(state.day,-1);
 let plan;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[char]);
 const rupees = value => new Intl.NumberFormat('en-IN', { style:'currency', currency:'INR', maximumFractionDigits:2, minimumFractionDigits:0 }).format(value);
@@ -170,7 +173,7 @@ function inventory() {
   const batches = rows.flatMap(row => row.batches.filter(b => b.qty > 0 && (!riskOnly || (b.days >= 0 && b.risk > 0)))).sort((a,b) => a.expiry.localeCompare(b.expiry));
   const orders = state.orders.filter(o => !o.received && (storeFilter === 'all' || o.store === storeFilter));
   return heading('Inventory', 'Enter quantities by batch so each expiry date is tracked separately.',
-    button('Add product', 'product') + button('Enter sales', 'sales')) +
+    button('Add product', 'product') + button('Enter sales history', 'sales') + button('Record sale', 'recordSale', '', 'primary')) +
     '<section class="card"><div class="between section-head"><h2>' + (riskOnly ? 'Stock on hand' : 'Stock by product') + '</h2>' + (riskOnly ? '<div class="row">' + pill('At risk · ' + batches.length + ' batches','warn') + button('Show all batches','shortcut','inventory') + '</div>' : '') + '<label>Filter by store<select id="store-filter">' + options([['all','Both stores'], ...storeOptions]) + '</select></label></div>' +
     (riskOnly ? batchTable(batches, 'No at-risk batches for this selection.') :
       '<label class="product-search">Search products<input type="search" id="product-search" placeholder="Enter a product name" value="' +
@@ -246,7 +249,8 @@ function flow() {
 
 function agents() {
   const row = plan.rows.find(item => item.id === agentKey) || plan.rows[0];
-  const series = row.forecast?.history || [];
+  const observations = F.dailySales(state,row.store,row.product.id).slice(-7);
+  const series = observations.map(([,qty]) => qty);
   const max = Math.max(1, ...series);
   const markdown = row.options.filter(o => o.type === 'Markdown').sort((a,b) => b.saved - a.saved || b.benefit - a.benefit)[0];
   const transfer = row.options.filter(o => o.type === 'Transfer').sort((a,b) => b.benefit - a.benefit)[0];
@@ -259,8 +263,8 @@ function agents() {
     '<div><strong>Markdown</strong><p>' + (markdown ? markdown.discount + '% on ' + markdown.qty + ' units · ' + markdown.saved + ' extra sales estimated.' : 'No eligible markdown with a positive estimated effect.') + '</p></div>' +
     '<div><strong>Transfer</strong><p>' + (transfer ? transfer.qty + ' units to ' + F.stores[transfer.to] + ' · ' + rupees(transfer.benefit) + ' estimated benefit.' : 'No feasible transfer with a positive estimated benefit.') + '</p></div></div></section>' +
     '<div class="stack" style="margin-top:0"><section class="card"><h2>Recent daily sales</h2>' +
-    (series.length ? '<p>Oldest to newest · ' + row.forecast.mean.toFixed(1) + ' units/day average · ' + row.forecast.factor + '× demand adjustment</p><div class="spark" aria-label="Daily sales">' +
-      series.map((units,index) => '<div><span>' + units + '</span><i style="height:' + (units / max * 70) + 'px"></i><small>Day ' + (index+1) + '</small></div>').join('') + '</div>' : '<p>No sales history entered.</p>') +
+    (series.length ? '<p>Oldest to newest · ' + (row.forecast ? row.forecast.mean.toFixed(1) + ' units/day average from completed days' : 'First sales recorded') + '</p><div class="spark" aria-label="Daily sales">' +
+      series.map((units,index) => '<div><span>' + units + '</span><i style="height:' + (units / max * 70) + 'px"></i><small>' + (observations[index][0] === state.day ? 'So far' : observations[index][0].slice(5)) + '</small></div>').join('') + '</div>' : '<p>No sales history entered.</p>') +
     '</section><section class="card"><h2>Orchestrator comparison</h2><p>Estimated recovery above doing nothing. The order action addresses shortage separately.</p>' +
     table(['Option','Estimated waste benefit'], [['Do nothing','₹0'], ...row.options.filter(o => o.type !== 'Order').map(o => [titleFor(o), rupees(o.benefit)])], '') +
     '<p><strong>Selected:</strong> ' + (row.proposals.map(titleFor).join(', ') || 'No proposal') + '</p></section></div></div>';
@@ -278,7 +282,7 @@ function guide() {
   return heading('Demo guide', 'Follow the milk example or enter your own stock counts.', button('Reset demo data', 'reset')) +
     '<section class="card"><h2>Stock entry to manager approval</h2>' + flow() +
     '<ol class="guide-list"><li><strong>Add stock.</strong> Select a store and product, enter a batch number, count and expiry date. For 50 milk packets with one expiry, enter 50 in one batch. If 20 expire tomorrow and 30 expire in five days, enter two batches. Use Edit count on an existing batch when correcting a count.</li>' +
-    '<li><strong>Enter sales.</strong> Record up to seven daily units sold for the selected store and product, oldest first. Use 0 for a day with zero sales. A scenario multiplier can represent an expected festival, promotion or weather change.</li>' +
+    '<li><strong>Record sale.</strong> In Inventory, confirm the batch and quantity sold. Saving deducts stock and updates the daily sales graph.</li><li><strong>Enter sales history.</strong> Record up to seven daily units sold for the selected store and product, oldest first. Use 0 for a day with zero sales. A scenario multiplier can represent an expected festival, promotion or weather change.</li>' +
     '<li><strong>Review agents.</strong> Demand averages sales. Freshness estimates unsold units by expiry. Replenishment compares demand and safety stock against usable stock and incoming orders. Markdown tests price cuts. Transfer checks the receiving store’s demand, travel and cost.</li>' +
     '<li><strong>Review decisions.</strong> The orchestrator compares feasible options and picks a proposal. Approve it, modify the quantity within its feasible limit, or reject it with a reason.</li>' +
     '<li><strong>Check results.</strong> Transfers update both stores. Markdown marks the approved batch quantity with a reduced price. Orders go to Incoming orders. Select Receive stock when they arrive and enter the batch and expiry. Review actions in Activity log.</li></ol></section>' +
@@ -308,6 +312,7 @@ function openForm(title, fields, label, handler, defaults = {}) {
   document.querySelector('#error').textContent = '';
   document.querySelector('#submit').textContent = label;
   for (const [name, value] of Object.entries(defaults)) form.elements[name].value = value;
+  document.querySelector('#submit').disabled = false;
   saveForm = handler;
   modal.showModal();
 }
@@ -360,22 +365,65 @@ function addStock(id, orderId) {
     }, !record && storeFilter !== 'all' ? { store:storeFilter } : {});
 }
 
+function recordSale() {
+  openForm('Record sale', '<p>Sale date · ' + dateLabel(state.day) + '</p><div class="cols">' +
+    select('Store','store',storeOptions) + select('Product','sku',skuOptions()) + '</div>' +
+    select('Confirm the batch sold','batch',[]) + '<small>Earliest expiry is suggested first. Choose the batch actually sold.</small>' +
+    input('Units sold','qty','number',1,'min="1" step="1"') + '<p id="sale-balance" aria-live="polite"></p>',
+    'Save sale', (next,data) => {
+      const batch = next.batches.find(b => b.id === data.batch && b.store === data.store && b.sku === data.sku);
+      const qty = Number(data.qty);
+      if (!batch || batch.expiry < next.day || !Number.isSafeInteger(qty) || qty < 1 || qty > batch.qty) {
+        throw new Error('Choose an unexpired batch with enough stock for this sale.');
+      }
+      next.historyEnd ||= {};
+      next.historyEnd[F.key(batch.store,batch.sku)] ||= F.plus(next.day,-1);
+      batch.qty -= qty;
+      log(next,'Sale',batch,qty,'Batch ' + (batch.lot || batch.id) + ' · ' + next.day);
+      Object.assign(next.log[0], { saleDay:next.day, batch:batch.id });
+      return qty + ' sold · ' + batch.qty + ' left in this batch. Daily sales updated.';
+    }, {store:storeFilter === 'all' ? 'vel' : storeFilter, sku:selectedSku || state.products[0].id});
+  const fields = form.elements;
+  function balance() {
+    const batch = state.batches.find(b => b.id === fields.batch.value);
+    fields.qty.max = batch?.qty || 0;
+    const qty = fields.qty.valueAsNumber;
+    document.querySelector('#sale-balance').textContent = !batch ? 'No unexpired stock available for this selection.' :
+      Number.isSafeInteger(qty) && qty > 0 && qty <= batch.qty ? batch.qty + ' on hand → ' + (batch.qty - qty) + ' after this sale' :
+      'Available in this batch: ' + batch.qty;
+    document.querySelector('#submit').disabled = !batch;
+  }
+  function refreshBatches() {
+    const batches = state.batches.filter(b => b.store === fields.store.value && b.sku === fields.sku.value && b.qty > 0 && b.expiry >= state.day)
+      .sort((a,b) => a.expiry.localeCompare(b.expiry));
+    fields.batch.innerHTML = options(batches.map(b => [b.id,(b.lot || b.id) + ' · ' + b.qty + ' available · ' + dateLabel(b.expiry)]));
+    balance();
+  }
+  fields.store.onchange = fields.sku.onchange = refreshBatches;
+  fields.batch.onchange = balance;
+  fields.qty.oninput = balance;
+  refreshBatches();
+}
+
 function salesForm() {
   const salesFields = '<div class="cols">' + select('Store', 'store', storeOptions) + select('Product', 'sku', skuOptions()) +
     '</div><label>Daily units sold, oldest first<textarea required name="history" rows="2" placeholder="28, 30, 32, 29, 31, 33, 27"></textarea></label>' +
     input('Expected demand multiplier', 'factor', 'number', 1, 'min="0" max="5" step="0.01"') +
-    '<small>Enter 1–7 daily counts separated by commas. Use 1 for typical demand or 1.2 for an expected 20% increase.</small>';
+    '<small>Enter 1–7 completed daily totals ending the day before the analysis date. These replace the historical totals for this product and store. Use 1 for typical demand or 1.2 for an expected 20% increase.</small>';
   openForm('Enter recent sales', salesFields, 'Save sales', (next, data) => {
     const values = data.history.trim().split(/[\s,;]+/);
     if (values.length < 1 || values.length > 7 || values.some(v => !/^\d+$/.test(v) || Number(v) > 1000000)) throw new Error('Enter one to seven whole daily counts from 0 to 1,000,000.');
     const key = F.key(data.store,data.sku);
     next.sales[key] = values.map(Number);
+    next.historyEnd ||= {};
+    next.historyEnd[key] = F.plus(next.day,-1);
     next.factors[key] = Number(data.factor);
     return 'Sales saved. Forecast updated.';
   });
 }
 
 const handlers = {
+  recordSale,
   batches: sku => {
     selectedSku = selectedSku === sku ? '' : sku;
     document.querySelector('#product-results').innerHTML = productResults();
