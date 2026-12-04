@@ -12,7 +12,7 @@
   const stores = { vel: 'Velachery', ady: 'Adyar' };
   const key = (store, sku) => store + '/' + sku;
   const seed = (day = today()) => ({
-    day, historyEnd: {}, rules: { ...rules }, log: [], orders: [], dismissed: [],
+    day, historyEnd: {}, rules: { ...rules }, log: [], orders: [], bills: [], dismissed: [],
     products: [
       { id: 'milk', name: 'Milk 500 ml', category: 'Dairy', cost: 24, price: 30, safety: 10 },
       { id: 'bread', name: 'Whole wheat bread', category: 'Bakery', cost: 32, price: 52, safety: 4 },

@@ -173,13 +173,13 @@ function inventory() {
   const batches = rows.flatMap(row => row.batches.filter(b => b.qty > 0 && (!riskOnly || (b.days >= 0 && b.risk > 0)))).sort((a,b) => a.expiry.localeCompare(b.expiry));
   const orders = state.orders.filter(o => !o.received && (storeFilter === 'all' || o.store === storeFilter));
   return heading('Inventory', 'Enter quantities by batch so each expiry date is tracked separately.',
-    button('Add product', 'product') + button('Enter sales history', 'sales') + button('Record sale', 'recordSale', '', 'primary')) +
+    button('Add product', 'product') + button('Enter sales history', 'sales') + button('Record sale', 'recordSale', '', 'primary') + button('Billing demo', 'billing')) +
     '<section class="card"><div class="between section-head"><h2>' + (riskOnly ? 'Stock on hand' : 'Stock by product') + '</h2>' + (riskOnly ? '<div class="row">' + pill('At risk · ' + batches.length + ' batches','warn') + button('Show all batches','shortcut','inventory') + '</div>' : '') + '<label>Filter by store<select id="store-filter">' + options([['all','Both stores'], ...storeOptions]) + '</select></label></div>' +
     (riskOnly ? batchTable(batches, 'No at-risk batches for this selection.') :
       '<label class="product-search">Search products<input type="search" id="product-search" placeholder="Enter a product name" value="' +
       esc(inventoryQuery) + '"></label><div id="product-results">' + productResults() + '</div>') +
     '</section><section class="card section" id="incoming-section" tabindex="-1"><div class="between section-head"><h2>Incoming orders</h2>' + button('Record incoming order', 'incoming') + '</div>' +
-    table(['Product','Store','Units',''], orders.map(o => [esc(product(o.sku).name), F.stores[o.store], o.qty, button('Receive stock', 'receive', o.id)]), 'No orders awaiting receipt.') + '</section>';
+    table(['Product','Store','Units',''], orders.map(o => [esc(product(o.sku).name), F.stores[o.store], o.qty, button('Receive stock', 'receive', o.id)]), 'No orders awaiting receipt.') + '</section>' + savedBills();
 }
 
 function decisionCard(option) {
@@ -313,6 +313,7 @@ function openForm(title, fields, label, handler, defaults = {}) {
   document.querySelector('#submit').textContent = label;
   for (const [name, value] of Object.entries(defaults)) form.elements[name].value = value;
   document.querySelector('#submit').disabled = false;
+  document.querySelector('#submit').formNoValidate = false;
   saveForm = handler;
   modal.showModal();
 }
@@ -365,22 +366,110 @@ function addStock(id, orderId) {
     }, !record && storeFilter !== 'all' ? { store:storeFilter } : {});
 }
 
+function applySale(next,store,sku,batchId,qty) {
+  const batch = next.batches.find(b => b.id === batchId && b.store === store && b.sku === sku);
+  if (!batch || batch.expiry < next.day || !Number.isSafeInteger(qty) || qty < 1 || qty > batch.qty) {
+    throw new Error('Choose an unexpired batch with enough stock for this sale.');
+  }
+  next.historyEnd ||= {};
+  next.historyEnd[F.key(batch.store,batch.sku)] ||= F.plus(next.day,-1);
+  batch.qty -= qty;
+  log(next,'Sale',batch,qty,'Batch ' + (batch.lot || batch.id) + ' · ' + next.day);
+  Object.assign(next.log[0], { saleDay:next.day, batch:batch.id });
+  return batch;
+}
+
+function savedBills() {
+  const bills = (state.bills || []).filter(b => storeFilter === 'all' || b.store === storeFilter);
+  if (!bills.length) return '';
+  return '<section class="card section"><h2>Completed demo bills</h2>' + bills.map(bill =>
+    '<details><summary>' + esc(bill.number) + ' · ' + F.stores[bill.store] + ' · ' + dateLabel(bill.day) + ' · ' + rupees(bill.total) + '</summary>' +
+    table(['Product','Batch','Units','Unit price','Amount'],bill.lines.map(l =>
+      [esc(l.name),esc(l.lot),l.qty,rupees(l.price),rupees(F.money(l.price*l.qty))]),'') + '</details>').join('') + '</section>';
+}
+
+function billing() {
+  const lines = new Map();
+  const billId = crypto.randomUUID();
+  openForm('Billing demo', '<p>Checkout for ' + dateLabel(state.day) + '</p>' +
+    select('Store','store',storeOptions) + select('Product','sku',skuOptions()) +
+    select('Confirm the batch sold','batch',[]) + input('Units to add','qty','number',1,'min="1" step="1"') +
+    '<button type="button" id="add-bill-line">Add to bill</button><div id="bill-cart" aria-live="polite"></div>',
+    'Complete bill',(next) => {
+      next.bills ||= [];
+      const existing = next.bills.find(b => b.id === billId);
+      if (existing) return existing.number + ' already completed.';
+      if (!lines.size) throw new Error('Add at least one item.');
+      const store = form.elements.store.value;
+      const number = 'FL-' + String(next.bills.length + 1).padStart(4,'0');
+      const items = [];
+      for (const [id,qty] of lines) {
+        const item = next.batches.find(b => b.id === id);
+        if (!item) throw new Error('Batch is no longer available.');
+        const batch = applySale(next,store,item.sku,id,qty);
+        const sku = next.products.find(p => p.id === batch.sku);
+        items.push({name:sku.name,sku:sku.id,lot:batch.lot || id,batch:id,qty,price:batch.markdown ?? sku.price});
+        next.log[0].billId = billId;
+        next.log[0].note += ' · ' + number;
+      }
+      const total = F.money(items.reduce((sum,l) => sum + l.price*l.qty,0));
+      next.bills.unshift({id:billId,number,store,day:next.day,lines:items,total});
+      return number + ' completed · ' + rupees(total) + '. Stock and sales updated.';
+    }, {store:storeFilter === 'all' ? 'vel' : storeFilter, sku:selectedSku || state.products[0].id});
+  const fields = form.elements;
+  const add = document.querySelector('#add-bill-line');
+  const cart = document.querySelector('#bill-cart');
+  // Complete bill validates the committed cart independently of the draft line.
+  document.querySelector('#submit').formNoValidate = true;
+  function refresh() {
+    const oldBatch = fields.batch.value;
+    const eligible = state.batches.filter(b => b.store === fields.store.value && b.sku === fields.sku.value &&
+      b.expiry >= state.day && b.qty > (lines.get(b.id) || 0)).sort((a,b) => a.expiry.localeCompare(b.expiry));
+    fields.batch.innerHTML = options(eligible.map(b => [b.id,(b.lot || b.id) + ' · ' + (b.qty - (lines.get(b.id) || 0)) + ' available · ' + dateLabel(b.expiry)]));
+    if (eligible.some(b => b.id === oldBatch)) fields.batch.value = oldBatch;
+    add.disabled = !eligible.length;
+    fields.store.disabled = !!lines.size;
+    document.querySelector('#submit').disabled = !lines.size;
+    let total = 0;
+    const rows = Array.from(lines, ([id,qty]) => {
+      const b = state.batches.find(x => x.id === id);
+      const productInfo = product(b.sku);
+      const amount = F.money(qty * (b.markdown ?? productInfo.price));
+      total += amount;
+      return [esc(productInfo.name) + '<br><small>' + esc(b.lot || id) + '</small>',qty,rupees(amount),button('Remove','removeLine',id)];
+    });
+    cart.innerHTML = (!eligible.length ? '<p>No more sellable stock for this product.</p>' : '') +
+      table(['Product / batch','Units','Amount',''],rows,'Add items to start the bill.') + '<p><strong>Total ' + rupees(total) + '</strong></p>';
+  }
+  add.onclick = () => {
+    const b = state.batches.find(x => x.id === fields.batch.value);
+    const qty = fields.qty.valueAsNumber;
+    const already = lines.get(b?.id) || 0;
+    if (!b || !Number.isSafeInteger(qty) || qty < 1 || qty + already > b.qty) {
+      document.querySelector('#error').textContent = 'Enter a whole quantity within the available stock.';
+      return;
+    }
+    document.querySelector('#error').textContent = '';
+    lines.set(b.id,already + qty);
+    fields.qty.value = 1;
+    refresh();
+  };
+  cart.onclick = event => {
+    const remove = event.target.closest('[data-action="removeLine"]');
+    if (remove) { lines.delete(remove.dataset.id); refresh(); }
+  };
+  fields.store.onchange = fields.sku.onchange = refresh;
+  refresh();
+}
+
 function recordSale() {
   openForm('Record sale', '<p>Sale date · ' + dateLabel(state.day) + '</p><div class="cols">' +
     select('Store','store',storeOptions) + select('Product','sku',skuOptions()) + '</div>' +
     select('Confirm the batch sold','batch',[]) + '<small>Earliest expiry is suggested first. Choose the batch actually sold.</small>' +
     input('Units sold','qty','number',1,'min="1" step="1"') + '<p id="sale-balance" aria-live="polite"></p>',
     'Save sale', (next,data) => {
-      const batch = next.batches.find(b => b.id === data.batch && b.store === data.store && b.sku === data.sku);
       const qty = Number(data.qty);
-      if (!batch || batch.expiry < next.day || !Number.isSafeInteger(qty) || qty < 1 || qty > batch.qty) {
-        throw new Error('Choose an unexpired batch with enough stock for this sale.');
-      }
-      next.historyEnd ||= {};
-      next.historyEnd[F.key(batch.store,batch.sku)] ||= F.plus(next.day,-1);
-      batch.qty -= qty;
-      log(next,'Sale',batch,qty,'Batch ' + (batch.lot || batch.id) + ' · ' + next.day);
-      Object.assign(next.log[0], { saleDay:next.day, batch:batch.id });
+      const batch = applySale(next,data.store,data.sku,data.batch,qty);
       return qty + ' sold · ' + batch.qty + ' left in this batch. Daily sales updated.';
     }, {store:storeFilter === 'all' ? 'vel' : storeFilter, sku:selectedSku || state.products[0].id});
   const fields = form.elements;
@@ -424,6 +513,7 @@ function salesForm() {
 
 const handlers = {
   recordSale,
+  billing,
   batches: sku => {
     selectedSku = selectedSku === sku ? '' : sku;
     document.querySelector('#product-results').innerHTML = productResults();
