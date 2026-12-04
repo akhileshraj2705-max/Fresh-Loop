@@ -112,7 +112,8 @@ function overview() {
     ' on hand · <span class="warm">' + item.risk + ' at risk</span>' + (item.expired ? ' · ' + item.expired + ' expired' : '') +
     '</span></div><div class="track" aria-hidden="true"><div class="bar" style="width:' + (item.stock / largest * 100) +
     '%"><div class="bar risk" style="width:' + (item.stock ? item.risk / item.stock * 100 : 0) + '%"></div></div></div></div>').join('');
-  return '<h1 class="overview-heading">Overview</h1><div class="overview-metrics">' + metrics.map(([icon, label, value, unit, lines]) =>
+  return '<section class="market-hero"><div class="market-intro"><h1>Store overview</h1><p>Stock, expiry risk and manager decisions across Velachery and Adyar.</p>' +
+    button('Review decisions →', 'goto', 'decisions', 'primary') + '</div><div class="market-photo"><img src="grocery-still-life.webp" alt=""></div></section><div class="overview-metrics">' + metrics.map(([icon, label, value, unit, lines]) =>
     '<article class="card"><h2><span aria-hidden="true">' + icon + '</span> ' + label + '</h2><strong>' + value + ' ' +
     (value === 1 ? unit.slice(0,-1) : unit) + '</strong>' + lines.map(line => '<p>' + esc(line) + '</p>').join('') + '</article>').join('') +
     '</div><div class="grid"><section class="card"><h2>Stock by store</h2><small>Amber shows units forecast to go unsold.</small><div class="chart">' + chart + '</div><div class="actions">' +
@@ -234,6 +235,7 @@ function render() {
   document.querySelector('#as-of').textContent = dateLabel(state.day);
   document.querySelector('#nav-count').textContent = plan.proposals.length || '';
   document.querySelectorAll('[data-view]').forEach(b => b.setAttribute('aria-current', b.dataset.view === view ? 'page' : 'false'));
+  main.dataset.view = view;
   main.innerHTML = '<div class="scaffold">' + renderers[view]() + '</div>';
   const storeSelect = document.querySelector('#store-filter');
   const agentSelect = document.querySelector('#agent-select');
