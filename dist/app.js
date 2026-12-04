@@ -7,6 +7,8 @@ const form = document.querySelector('#form');
 const titles = { overview:'Overview', inventory:'Inventory', decisions:'Decisions', agents:'Agent workspace', history:'Activity log', guide:'Demo guide' };
 let view = 'overview';
 let storeFilter = 'all';
+let riskOnly = false;
+let transferReceipt = null;
 let agentKey = 'vel/milk';
 let saveForm;
 let timeout;
@@ -42,6 +44,15 @@ function notify(message) {
 
 function commit(next, message) {
   localStorage.setItem(storageKey, JSON.stringify(next));
+  const latest = next.log[0];
+  transferReceipt = null;
+  if (latest?.type === 'Transfer' && latest.actualQty > 0 && next.log.length > state.log.length) {
+    const balances = [latest.store, latest.to].map(store => {
+      const count = batches => batches.filter(b => b.sku === latest.sku && b.store === store).reduce((sum,b) => sum + b.qty,0);
+      return { store, before:count(state.batches), after:count(next.batches) };
+    });
+    transferReceipt = { ...latest, balances };
+  }
   state = next;
   render();
   notify(message);
@@ -102,10 +113,10 @@ function overview() {
   const decisionLines = [String(plan.proposals.length - waiting) + ' ready to review'];
   if (waiting) decisionLines.push(waiting + ' waiting for a transfer decision');
   const metrics = [
-    ['⌂', 'Stock in both stores', total, 'units', [stores.map(item => item.name + ' ' + item.stock).join(' · ')]],
-    ['◷', 'May go unsold before expiry', risk, 'units', riskLines.length ? riskLines : ['No units currently forecast at risk']],
-    ['☑', 'Decisions to review', plan.proposals.length, 'decisions', decisionLines],
-    ['🚚', 'Ordered, waiting for delivery', onOrder, 'units', incomingLines.length ? [incomingLines.join(' · ')] : ['No supplier deliveries pending']]
+    ['⌂', 'Stock in both stores', total, 'units', [stores.map(item => item.name + ' ' + item.stock).join(' · ')], 'inventory','View inventory'],
+    ['◷', 'May go unsold before expiry', risk, 'units', riskLines.length ? riskLines : ['No units currently forecast at risk'], 'risk','View at-risk batches'],
+    ['☑', 'Decisions to review', plan.proposals.length, 'decisions', decisionLines, 'decisions','Review decisions'],
+    ['🚚', 'Ordered, waiting for delivery', onOrder, 'units', incomingLines.length ? [incomingLines.join(' · ')] : ['No supplier deliveries pending'], 'incoming','View incoming orders']
   ];
   const largest = Math.max(1, ...stores.map(item => item.stock));
   const chart = stores.map(item => '<div><div class="between chart-label"><strong>' + item.name + '</strong><span>' + item.stock +
@@ -113,9 +124,9 @@ function overview() {
     '</span></div><div class="track" aria-hidden="true"><div class="bar" style="width:' + (item.stock / largest * 100) +
     '%"><div class="bar risk" style="width:' + (item.stock ? item.risk / item.stock * 100 : 0) + '%"></div></div></div></div>').join('');
   return '<section class="market-hero"><div class="market-intro"><h1>Store overview</h1><p>Stock, expiry risk and manager decisions across Velachery and Adyar.</p>' +
-    button('Review decisions →', 'goto', 'decisions', 'primary') + '</div><div class="market-photo"><img src="grocery-still-life.webp" alt=""></div></section><div class="overview-metrics">' + metrics.map(([icon, label, value, unit, lines]) =>
+    button('Review decisions →', 'goto', 'decisions', 'primary') + '</div><div class="market-photo"><img src="grocery-still-life.webp" alt=""></div></section><div class="overview-metrics">' + metrics.map(([icon, label, value, unit, lines, target, link]) =>
     '<article class="card"><h2><span aria-hidden="true">' + icon + '</span> ' + label + '</h2><strong>' + value + ' ' +
-    (value === 1 ? unit.slice(0,-1) : unit) + '</strong>' + lines.map(line => '<p>' + esc(line) + '</p>').join('') + '</article>').join('') +
+    (value === 1 ? unit.slice(0,-1) : unit) + '</strong>' + lines.map(line => '<p>' + esc(line) + '</p>').join('') + button(link + ' →','shortcut',target,'metric-link') + '</article>').join('') +
     '</div><div class="grid"><section class="card"><h2>Stock by store</h2><small>Amber shows units forecast to go unsold.</small><div class="chart">' + chart + '</div><div class="actions">' +
     button('Open inventory', 'goto', 'inventory') + '</div></section><section><div class="section-head"><h2>Priority recommendation</h2></div>' +
     (plan.proposals.length ? overviewProposal(plan.proposals[0]) : '<div class="card"><p>No pending recommendations.</p></div>') + '</section></div>';
@@ -123,17 +134,17 @@ function overview() {
 
 function inventory() {
   const rows = plan.rows.filter(row => storeFilter === 'all' || row.store === storeFilter);
-  const batches = rows.flatMap(row => row.batches.filter(b => b.qty > 0)).sort((a,b) => a.expiry.localeCompare(b.expiry));
+  const batches = rows.flatMap(row => row.batches.filter(b => b.qty > 0 && (!riskOnly || (b.days >= 0 && b.risk > 0)))).sort((a,b) => a.expiry.localeCompare(b.expiry));
   const orders = state.orders.filter(o => !o.received && (storeFilter === 'all' || o.store === storeFilter));
   return heading('Inventory', 'Enter quantities by batch so each expiry date is tracked separately.',
     button('Add product', 'product') + button('Enter sales', 'sales')) +
-    '<section class="card"><div class="between section-head"><h2>Stock on hand</h2><label>Filter by store<select id="store-filter">' + options([['all','Both stores'], ...storeOptions]) + '</select></label></div>' +
+    '<section class="card"><div class="between section-head"><h2>Stock on hand</h2>' + (riskOnly ? '<div class="row">' + pill('At risk · ' + batches.length + ' batches','warn') + button('Show all batches','shortcut','inventory') + '</div>' : '') + '<label>Filter by store<select id="store-filter">' + options([['all','Both stores'], ...storeOptions]) + '</select></label></div>' +
     table(['Product / batch','Store','Units','Expiry','Risk','Price',''], batches.map(b => [
       '<strong>' + esc(product(b.sku).name) + '</strong><br><small>' + esc(b.lot || b.id) + '</small>', F.stores[b.store], b.qty, dateLabel(b.expiry),
       pill(b.band + (b.risk === null ? '' : ' · ' + b.risk), ['High','Expired'].includes(b.band) ? 'warn' : 'neutral'),
       b.markdown == null ? rupees(product(b.sku).price) : rupees(b.markdown) + ' <small>markdown</small>', button('Edit count', 'stock', b.id)
-    ]), 'No batches with stock for this store.') +
-    '</section><section class="card section"><div class="between section-head"><h2>Incoming orders</h2>' + button('Record incoming order', 'incoming') + '</div>' +
+    ]), riskOnly ? 'No at-risk batches for this selection.' : 'No batches with stock for this store.') +
+    '</section><section class="card section" id="incoming-section" tabindex="-1"><div class="between section-head"><h2>Incoming orders</h2>' + button('Record incoming order', 'incoming') + '</div>' +
     table(['Product','Store','Units',''], orders.map(o => [esc(product(o.sku).name), F.stores[o.store], o.qty, button('Receive stock', 'receive', o.id)]), 'No orders awaiting receipt.') + '</section>';
 }
 
@@ -143,7 +154,7 @@ function decisionCard(option) {
   const usable = row.batches.reduce((sum, batch) => sum + (batch.expected || 0), 0);
   const transfer = option.after && plan.proposals.find(item => item.id === option.after);
   const orderNote = transfer
-    ? 'If ' + F.stores[transfer.store] + ' sends ' + transfer.qty + ' units, order ' + option.qty + '. If it sends none, order ' + option.before + '.'
+    ? '<div class="order-path"><span>Approve ' + transfer.qty + '-unit transfer → <b>Order ' + option.qty + '</b></span><span>Skip the transfer → <b>Order ' + option.before + '</b></span></div>'
     : '';
   const metrics = order
     ? [['Expected sales per day', row.forecast.units], ['Extra units to keep', row.product.safety], ['Units to order', option.qty]]
@@ -165,9 +176,9 @@ function decisionCard(option) {
   const chart = bars.map(([label,value]) => '<div><div class="between chart-label"><span>' + label + '</span><strong>' +
     (order ? value + ' units' : rupees(value)) + '</strong></div><div class="track" aria-hidden="true"><div class="bar" style="width:' +
     (100 * value / maximum) + '%"></div></div></div>').join('');
-  return '<article class="card decision-card"><div class="between"><small>' + esc(row.product.name) + ' · ' + F.stores[row.store] +
+  return '<article class="card decision-card" tabindex="-1" id="' + esc(option.id) + '"><div class="between"><small>' + esc(row.product.name) + ' · ' + F.stores[row.store] +
     '</small>' + pill(option.after ? 'Decide on the transfer first' : 'Ready for your decision','warn') + '</div><h2>' + titleFor(option) +
-    '</h2>' + (orderNote ? '<p>' + orderNote + '</p>' : '') + '<dl>' + metrics.map(([label,value]) => '<div><dt>' + label + '</dt><dd>' + value + '</dd></div>').join('') +
+    '</h2>' + orderNote + '<dl>' + metrics.map(([label,value]) => '<div><dt>' + label + '</dt><dd>' + value + '</dd></div>').join('') +
     '</dl><h3>' + (order ? 'How many units do we need?' : 'How much could each option recover after costs?') + '</h3><div class="chart">' + chart +
     '</div><details><summary>Calculation details</summary><p>' + esc(evidence(option)) + '</p><small>Forecast confidence ' +
     row.forecast.confidence + '% (heuristic) · ' + (order ? 'Order today' : 'Act today') + '</small></details><div class="row actions">' +
@@ -175,9 +186,26 @@ function decisionCard(option) {
     button('Reject','reject',option.id) + '</div></article>';
 }
 
+function transferConfirmation() {
+  if (!transferReceipt) return '';
+  const receipt = transferReceipt;
+  const nextOrder = plan.proposals.find(p => p.type === 'Order' && p.store === receipt.to && p.sku === receipt.sku);
+  const batch = state.batches.find(b => b.id === receipt.batch);
+  return '<section class="card transfer-receipt" role="status"><div class="between"><h2>✓ ' + receipt.actualQty + ' units moved</h2>' +
+    button('Dismiss','dismissReceipt') + '</div><p>' + esc(product(receipt.sku).name) + ' · Batch ' + esc(batch?.lot || receipt.batch) +
+    '</p><div class="balances">' + receipt.balances.map(b => '<div><small>' + F.stores[b.store] + ' · on hand</small><strong>' + b.before +
+      ' → ' + b.after + '</strong></div>').join('') + '</div>' + (nextOrder ? button('Review order · ' + nextOrder.qty + ' units →','reviewOrder',nextOrder.id) : '') + '</section>';
+}
+
 function decisions() {
+  const cards = plan.proposals.filter(p => !p.after).map(p => {
+    const linked = plan.proposals.find(other => other.after === p.id);
+    if (!linked) return decisionCard(p);
+    return '<section class="linked-decisions" aria-label="Transfer and linked order">' + decisionCard(p) +
+      '<span class="link-arrow" aria-hidden="true">→</span>' + decisionCard(linked) + '</section>';
+  });
   return heading('Decisions', 'Compare stock quantities and expected savings before you decide.') +
-    (plan.proposals.length ? '<div class="grid">' + plan.proposals.map(decisionCard).join('') + '</div>' :
+    transferConfirmation() + (plan.proposals.length ? '<div class="grid">' + cards.join('') + '</div>' :
       '<section class="card"><p>No proposals are waiting. Add stock or record new sales to update recommendations.</p></section>');
 }
 
@@ -257,7 +285,9 @@ function log(next, type, entry, actualQty, note = '') {
   next.log.unshift({ time:new Date().toISOString(), type, sku:entry.sku, store:entry.store, decision:'Recorded', actualQty, note });
 }
 
-function go(destination) {
+function go(destination, filtered = false) {
+  riskOnly = filtered;
+  transferReceipt = null;
   view = destination;
   render();
   window.scrollTo(0, 0);
@@ -313,6 +343,13 @@ function salesForm() {
 }
 
 const handlers = {
+  shortcut: target => {
+    storeFilter = 'all';
+    go(target === 'decisions' ? target : 'inventory',target === 'risk');
+    if (target === 'incoming') document.querySelector('#incoming-section').focus();
+  },
+  dismissReceipt: () => { transferReceipt = null; render(); main.focus(); },
+  reviewOrder: id => document.getElementById(id)?.focus(),
   goto: go,
   close: () => modal.close(),
   stock: id => addStock(id),
