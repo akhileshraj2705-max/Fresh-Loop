@@ -4,13 +4,14 @@ const storageKey = 'freshloop-workspace-v1';
 const main = document.querySelector('main');
 const modal = document.querySelector('dialog');
 const form = document.querySelector('#form');
-const titles = { overview:'Overview', inventory:'Inventory', decisions:'Decisions', agents:'Agent workspace', history:'Activity log', guide:'Demo guide' };
+const titles = { overview:'Overview', inventory:'Inventory', decisions:'Decisions', agents:'Agent workspace', history:'Activity log', guide:'Demo guide', backup:'Backup & restore' };
 let view = 'overview';
 let storeFilter = 'all';
 let riskOnly = false;
 let inventoryQuery = '';
 let selectedSku = '';
 let transferReceipt = null;
+let restoreCandidate = null;
 let agentKey = 'vel/milk';
 let saveForm;
 let timeout;
@@ -278,6 +279,39 @@ function history() {
     ]), 'Activity appears here after you save a stock change or review a proposal.') + '</section>';
 }
 
+function backupSummary(s) {
+  return '<p><strong>' + s.batches.reduce((n,b) => n+b.qty,0) + ' units on hand</strong> · ' +
+    s.products.length + ' products · ' + s.bills.length + ' bills</p><p>Analysis date · ' + dateLabel(s.day) + '</p>';
+}
+
+function backup() {
+  return heading('Backup &amp; restore','Move your saved FreshLoop workspace between browsers or computers.') +
+    '<div class="grid"><section class="card"><h2>Save a backup</h2><p>Download your stock, sales, bills, orders, decisions and business rules together.</p>' +
+    backupSummary({...state,bills:state.bills || []}) + '<div class="actions">' + button('Export backup','exportBackup','','primary') +
+    '</div><p>Copy the downloaded file to your pen drive.</p></section><section class="card"><h2>Restore a backup</h2>' +
+    '<p>Open FreshLoop on the other computer. Choose the file directly from your pen drive or Downloads folder.</p>' +
+    '<label class="section">Choose backup file<input id="backup-file" type="file" accept=".json,application/json"></label>' +
+    '<div id="backup-preview" aria-live="polite"></div></section></div>';
+}
+
+async function previewBackup(input) {
+  restoreCandidate = null;
+  const preview = document.querySelector('#backup-preview');
+  preview.textContent = '';
+  const file = input.files[0];
+  if (!file) return;
+  try {
+    const data = workspaceBackup.read(await file.text());
+    if (!input.isConnected || input.files[0] !== file) return;
+    restoreCandidate = data;
+    preview.innerHTML = '<h3 class="section">Backup preview</h3>' + backupSummary(data) +
+      '<p>Restoring replaces all FreshLoop data saved in this browser with this backup.</p><div class="row actions">' +
+      button('Cancel','cancelRestore') + button('Restore this backup','restoreBackup','','primary') + '</div>';
+  } catch (error) {
+    if (input.isConnected && input.files[0] === file) preview.textContent = error instanceof SyntaxError ? 'Choose a valid FreshLoop JSON backup.' : error.message;
+  }
+}
+
 function guide() {
   return heading('Demo guide', 'Follow the milk example or enter your own stock counts.', button('Reset demo data', 'reset')) +
     '<section class="card"><h2>Stock entry to manager approval</h2>' + flow() +
@@ -293,7 +327,7 @@ function guide() {
 
 function render() {
   plan = F.orchestrate(state);
-  const renderers = { overview, inventory, decisions, agents, history, guide };
+  const renderers = { overview, inventory, decisions, agents, history, guide, backup };
   document.querySelector('#page-title').textContent = titles[view];
   document.querySelector('#as-of').textContent = dateLabel(state.day);
   document.querySelector('#nav-count').textContent = plan.proposals.length || '';
@@ -323,6 +357,7 @@ function log(next, type, entry, actualQty, note = '') {
 }
 
 function go(destination, filtered = false) {
+  restoreCandidate = null;
   riskOnly = filtered;
   inventoryQuery = '';
   selectedSku = '';
@@ -512,6 +547,30 @@ function salesForm() {
 }
 
 const handlers = {
+  exportBackup: () => {
+    const file = new Blob([JSON.stringify({format:workspaceBackup.format,version:workspaceBackup.version,workspace:state})],{type:'application/json'});
+    const url = URL.createObjectURL(file);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'freshloop-backup-' + state.day + '.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url),60000);
+  },
+  cancelRestore: () => go('backup'),
+  restoreBackup: () => {
+    if (!restoreCandidate) return;
+    try {
+      localStorage.setItem(storageKey,JSON.stringify(restoreCandidate));
+    } catch {
+      notify('Could not save this backup in this browser. Your current workspace is still active.');
+      return;
+    }
+    state = restoreCandidate;
+    storeFilter = 'all';
+    agentKey = F.key('vel',state.products[0].id);
+    go('overview');
+    notify('Workspace restored. You can now continue on this computer.');
+  },
   recordSale,
   billing,
   batches: sku => {
@@ -612,6 +671,7 @@ document.addEventListener('input', event => {
 });
 
 document.addEventListener('change', event => {
+  if (event.target.id === 'backup-file') previewBackup(event.target);
   if (event.target.id === 'store-filter') {
     storeFilter = event.target.value;
     render();
